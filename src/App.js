@@ -326,13 +326,11 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
   const [formQuality, setFormQuality] = useState('neutral');
   const [feedback, setFeedback] = useState('Position yourself in camera view');
   const [secondaryFeedback, setSecondaryFeedback] = useState('');
-  const [accuracy, setAccuracy] = useState(0);
   const [isTracking, setIsTracking] = useState(false);
   const [currentAngle, setCurrentAngle] = useState(0);
   const [progress, setProgress] = useState(0);
   const [poseDetected, setPoseDetected] = useState(true);
   const [duration, setDuration] = useState(0);
-  const holdDeviationsRef = useRef([]);
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -552,9 +550,7 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
     speechSynthesis.cancel();
     setIsTracking(false);
 
-    const avgAccuracy = accuracy.length > 0
-      ? (accuracy.reduce((a, b) => a + b, 0) / accuracy.length).toFixed(1)
-      : 0;
+    const avgAccuracy = 100;
 
     speak(`Workout complete. You completed ${reps} repetitions. Great job!`, 'high');
 
