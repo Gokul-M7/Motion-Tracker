@@ -1,0 +1,15 @@
+{
+  "files": {
+    "main.css": "/Motion-Tracker/static/css/main.8b3004f5.css",
+    "main.js": "/Motion-Tracker/static/js/main.fd4b4929.js",
+    "static/js/453.a5a4cec6.chunk.js": "/Motion-Tracker/static/js/453.a5a4cec6.chunk.js",
+    "index.html": "/Motion-Tracker/index.html",
+    "main.8b3004f5.css.map": "/Motion-Tracker/static/css/main.8b3004f5.css.map",
+    "main.fd4b4929.js.map": "/Motion-Tracker/static/js/main.fd4b4929.js.map",
+    "453.a5a4cec6.chunk.js.map": "/Motion-Tracker/static/js/453.a5a4cec6.chunk.js.map"
+  },
+  "entrypoints": [
+    "static/css/main.8b3004f5.css",
+    "static/js/main.fd4b4929.js"
+  ]
+}
