@@ -1,13 +1,15 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Camera, Activity, TrendingUp, Home, Volume2, VolumeX, Play, Square, AlertCircle, CheckCircle } from 'lucide-react';
-import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { Pose } from '@mediapipe/pose';
+import { Camera, Activity, Volume2, VolumeX, Play, Square, AlertCircle, Calendar, Dumbbell } from 'lucide-react';
+import { supabase } from './supabaseClient';
+import Login from './components/Login';
 
 // Exercise configurations
 const exercises = {
   squat: {
     name: "Squat",
     description: "Lower your body by bending knees to 90 degrees",
-    targetAngles: { knee: [80, 100] },
+    targetAngles: { knee: [70, 110] },
     readyAngle: 160,
     jointType: 'knee',
     instructions: [
@@ -29,7 +31,7 @@ const exercises = {
   armRaise: {
     name: "Shoulder Flexion",
     description: "Raise arms forward to shoulder height",
-    targetAngles: { shoulder: [80, 100] },
+    targetAngles: { shoulder: [70, 110] },
     readyAngle: 160,
     jointType: 'shoulder',
     instructions: [
@@ -47,48 +49,6 @@ const exercises = {
       tooLow: "Raise your arms higher"
     }
   },
-  lateralRaise: {
-    name: "Lateral Arm Raise",
-    description: "Raise arms out to the sides",
-    targetAngles: { shoulder: [80, 100] },
-    readyAngle: 160,
-    jointType: 'shoulder',
-    instructions: [
-      "Stand with arms at sides",
-      "Raise arms out to sides",
-      "Keep arms straight",
-      "Reach shoulder height"
-    ],
-    feedback: {
-      ready: "Arms at sides. Get ready",
-      starting: "Good! Raise arms to sides",
-      tooHigh: "Lower your arms a bit",
-      almostThere: "Almost there! Keep going",
-      perfect: "Perfect! Hold this position",
-      tooLow: "Raise your arms higher"
-    }
-  },
-  kneeRaise: {
-    name: "Knee Raise",
-    description: "Lift knee towards chest",
-    targetAngles: { hip: [80, 100] },
-    readyAngle: 160,
-    jointType: 'hip',
-    instructions: [
-      "Stand on one leg",
-      "Lift opposite knee up",
-      "Raise to hip level",
-      "Lower slowly"
-    ],
-    feedback: {
-      ready: "Stand on one leg. Ready",
-      starting: "Good! Lift your knee up",
-      tooHigh: "Lower your knee slightly",
-      almostThere: "Almost to hip level",
-      perfect: "Perfect! Hold it there",
-      tooLow: "Lift your knee higher"
-    }
-  }
 };
 
 // Calculate angle
@@ -102,7 +62,7 @@ const calculateAngle = (a, b, c) => {
 // Extract all angles using MediaPipe Pose
 const extractAngles = (landmarks) => {
   if (!landmarks || landmarks.length < 33) return null;
-  
+
   return {
     leftKnee: calculateAngle(landmarks[23], landmarks[25], landmarks[27]),
     rightKnee: calculateAngle(landmarks[24], landmarks[26], landmarks[28]),
@@ -116,14 +76,27 @@ const extractAngles = (landmarks) => {
   };
 };
 
-// MediaPipe Pose Hook with enhanced skeleton visualization
-const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
+
+
+// MediaPipe Pose Hook with Kemtai-style illuminated skeleton
+const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected, formQuality) => {
   const poseRef = useRef(null);
   const [isReady, setIsReady] = useState(false);
   const [error, setError] = useState(null);
   const animationFrameRef = useRef(null);
   const processingRef = useRef(false);
   const lastFrameTimeRef = useRef(0);
+
+
+
+  // Keep latest values in refs to avoid re-initializing Pose
+  const formQualityRef = useRef(formQuality);
+  const onPoseDetectedRef = useRef(onPoseDetected);
+
+  useEffect(() => {
+    formQualityRef.current = formQuality;
+    onPoseDetectedRef.current = onPoseDetected;
+  }, [formQuality, onPoseDetected]);
 
   useEffect(() => {
     if (!isActive || !videoRef.current || !canvasRef.current) return;
@@ -132,21 +105,9 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
 
     const initializePose = async () => {
       try {
-        // Wait for MediaPipe to load with retry logic
-        let retries = 0;
-        while (typeof window.Pose === 'undefined' && retries < 20) {
-          await new Promise(resolve => setTimeout(resolve, 300));
-          retries++;
-        }
-
-        if (typeof window.Pose === 'undefined') {
-          setError('MediaPipe libraries not loaded. Please refresh the page.');
-          return;
-        }
-
-        const pose = new window.Pose({
+        const pose = new Pose({
           locateFile: (file) => {
-            return `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`;
+            return process.env.PUBLIC_URL + `/mediapipe/${file}`;
           }
         });
 
@@ -154,13 +115,14 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
           modelComplexity: 1,
           smoothLandmarks: true,
           enableSegmentation: false,
-          minDetectionConfidence: 0.5,
-          minTrackingConfidence: 0.5
+          minDetectionConfidence: 0.7,
+          minTrackingConfidence: 0.7
         });
 
         pose.onResults((results) => {
           if (!isMounted) return;
-          
+          console.log('Pose results:', results); // Debug log (check if landmarks exist)
+
           const canvas = canvasRef.current;
           if (!canvas) return;
 
@@ -169,66 +131,126 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
           ctx.clearRect(0, 0, canvas.width, canvas.height);
 
           if (results.poseLandmarks) {
-            // Enhanced skeleton drawing with color-coded joints
-            const connections = window.POSE_CONNECTIONS;
-            
-            // Draw connections with gradient effect
-            connections.forEach(([start, end]) => {
-              const startPoint = results.poseLandmarks[start];
-              const endPoint = results.poseLandmarks[end];
-              
+            // Determine skeleton color based on form quality
+
+            let skeletonColor;
+            const currentQuality = formQualityRef.current; // Use Ref
+            if (currentQuality === 'perfect') {
+              skeletonColor = '#00FF88'; // Bright green
+            } else if (currentQuality === 'good' || currentQuality === 'almost') {
+              skeletonColor = '#FFD700'; // Gold/Yellow
+            } else if (currentQuality === 'bad') {
+              skeletonColor = '#FF3366'; // Bright red
+            } else {
+              skeletonColor = '#FFFFFF'; // Pure white
+            }
+
+            // Custom connections for limbs (excluding face and torso box)
+            const LIMB_CONNECTIONS = [
+              [11, 13], [13, 15], // Left Arm
+              [12, 14], [14, 16], // Right Arm
+              [23, 25], [25, 27], // Left Leg
+              [24, 26], [26, 28]  // Right Leg
+            ];
+
+            const drawDiamondLimb = (start, end, width = 6) => {
+              const startX = start.x * canvas.width;
+              const startY = start.y * canvas.height;
+              const endX = end.x * canvas.width;
+              const endY = end.y * canvas.height;
+
+              const dx = endX - startX;
+              const dy = endY - startY;
+              const length = Math.sqrt(dx * dx + dy * dy);
+              if (length === 0) return;
+
+              // Normalized perpendicular vector
+              const ux = -dy / length;
+              const uy = dx / length;
+
+              // Midpoint
+              const midX = (startX + endX) / 2;
+              const midY = (startY + endY) / 2;
+
+              // Diamond points: start -> mid+perp -> end -> mid-perp
               ctx.beginPath();
-              ctx.moveTo(startPoint.x * canvas.width, startPoint.y * canvas.height);
-              ctx.lineTo(endPoint.x * canvas.width, endPoint.y * canvas.height);
-              
-              // Color code based on body part
-              let color = '#00FF00'; // Default green
-              if (start >= 11 && start <= 16 || end >= 11 && end <= 16) {
-                color = '#3B82F6'; // Blue for arms
-              } else if (start >= 23 && start <= 28 || end >= 23 && end <= 28) {
-                color = '#F59E0B'; // Orange for legs
-              } else if (start >= 0 && start <= 10 || end >= 0 && end <= 10) {
-                color = '#10B981'; // Emerald for torso/head
-              }
-              
-              ctx.strokeStyle = color;
-              ctx.lineWidth = 5;
-              ctx.lineCap = 'round';
+              ctx.moveTo(startX, startY);
+              ctx.lineTo(midX + ux * width, midY + uy * width);
+              ctx.lineTo(endX, endY);
+              ctx.lineTo(midX - ux * width, midY - uy * width);
+              ctx.closePath();
+
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.2)'; // Inner fill
+              ctx.fill();
+
+              ctx.lineWidth = 2;
+              ctx.strokeStyle = skeletonColor;
               ctx.stroke();
+            };
+
+            // Draw Standard Limbs
+            LIMB_CONNECTIONS.forEach(([i, j]) => {
+              const start = results.poseLandmarks[i];
+              const end = results.poseLandmarks[j];
+              if (start && end) drawDiamondLimb(start, end, 14); // Thicker limbs
             });
-            
-            // Draw landmarks with different sizes for key joints
+
+            // Calculate and Draw Spine/Torso Structure
+            const leftShoulder = results.poseLandmarks[11];
+            const rightShoulder = results.poseLandmarks[12];
+            const leftHip = results.poseLandmarks[23];
+            const rightHip = results.poseLandmarks[24];
+
+            if (leftShoulder && rightShoulder && leftHip && rightHip) {
+              const midShoulder = {
+                x: (leftShoulder.x + rightShoulder.x) / 2,
+                y: (leftShoulder.y + rightShoulder.y) / 2
+              };
+              const midHip = {
+                x: (leftHip.x + rightHip.x) / 2,
+                y: (leftHip.y + rightHip.y) / 2
+              };
+
+              // Draw Spine
+              drawDiamondLimb(midShoulder, midHip, 10);
+
+              // Draw Clavicles
+              drawDiamondLimb(leftShoulder, midShoulder, 8);
+              drawDiamondLimb(rightShoulder, midShoulder, 8);
+
+              // Draw Pelvis
+              drawDiamondLimb(leftHip, midHip, 8);
+              drawDiamondLimb(rightHip, midHip, 8);
+            }
+
+            // Draw joints (excluding face 0-10)
             results.poseLandmarks.forEach((landmark, index) => {
+              if (index < 11) return; // Skip face landmarks
+
               const x = landmark.x * canvas.width;
               const y = landmark.y * canvas.height;
-              
-              // Key joints (shoulders, elbows, hips, knees, ankles)
+
+              // Key joints get larger circles
               const keyJoints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
               const isKeyJoint = keyJoints.includes(index);
-              
+              const baseRadius = isKeyJoint ? 8 : 5;
+
+              // Draw core joint
               ctx.beginPath();
-              ctx.arc(x, y, isKeyJoint ? 8 : 4, 0, 2 * Math.PI);
-              
-              // Color code joints
-              if (index >= 11 && index <= 16) {
-                ctx.fillStyle = isKeyJoint ? '#3B82F6' : '#60A5FA';
-              } else if (index >= 23 && index <= 28) {
-                ctx.fillStyle = isKeyJoint ? '#F59E0B' : '#FCD34D';
-              } else {
-                ctx.fillStyle = isKeyJoint ? '#10B981' : '#34D399';
-              }
-              
+              ctx.arc(x, y, baseRadius, 0, 2 * Math.PI);
+              ctx.fillStyle = skeletonColor;
               ctx.fill();
-              
-              // Add white border for visibility
-              ctx.strokeStyle = 'white';
-              ctx.lineWidth = 2;
-              ctx.stroke();
+
+              // Add bright center highlight
+              ctx.beginPath();
+              ctx.arc(x, y, baseRadius * 0.5, 0, 2 * Math.PI);
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fill();
             });
 
             const angles = extractAngles(results.poseLandmarks);
-            if (angles && onPoseDetected) {
-              onPoseDetected(angles);
+            if (angles && onPoseDetectedRef.current) {
+              onPoseDetectedRef.current(angles);
             }
           }
 
@@ -241,10 +263,10 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
         // Manual frame processing with throttling
         const processFrame = async () => {
           if (!isMounted || !videoRef.current || !poseRef.current) return;
-          
+
           const now = Date.now();
           const timeSinceLastFrame = now - lastFrameTimeRef.current;
-          
+
           // Process at ~30 FPS (every 33ms) to prevent overload
           if (timeSinceLastFrame >= 33) {
             try {
@@ -258,11 +280,12 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
               processingRef.current = false;
             }
           }
-          
+
           animationFrameRef.current = requestAnimationFrame(processFrame);
         };
 
         // Start processing frames
+        console.log('Pose initialized, starting loop...');
         setIsReady(true);
         processFrame();
 
@@ -290,7 +313,8 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
         }
       }
     };
-  }, [isActive, videoRef, canvasRef, onPoseDetected]);
+    // Removed formQuality and onPoseDetected from dependencies
+  }, [isActive, videoRef, canvasRef]);
 
   return { isReady, error };
 };
@@ -299,46 +323,59 @@ const useMediaPipePose = (videoRef, canvasRef, isActive, onPoseDetected) => {
 const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
   const [reps, setReps] = useState(0);
   const [phase, setPhase] = useState('ready');
+  const [formQuality, setFormQuality] = useState('neutral');
   const [feedback, setFeedback] = useState('Position yourself in camera view');
   const [secondaryFeedback, setSecondaryFeedback] = useState('');
-  const [accuracy, setAccuracy] = useState([]);
+  const [accuracy, setAccuracy] = useState(0);
   const [isTracking, setIsTracking] = useState(false);
   const [currentAngle, setCurrentAngle] = useState(0);
   const [progress, setProgress] = useState(0);
   const [poseDetected, setPoseDetected] = useState(true);
-  
+  const [duration, setDuration] = useState(0);
+  const holdDeviationsRef = useRef([]);
+
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
-  const lastPhaseRef = useRef('ready');
+
+  /* 
+   * Strict Repetition State Machine
+   * Phases: 
+   * - READY: Standing straight (or starting position)
+   * - DESCENDING: Moving towards target
+   * - HOLDING: In target zone, accumulating time
+   * - ASCENDING: Moving back to start after successful hold
+   */
+  const repStateRef = useRef({
+    phase: 'ready',
+    holdStartTime: 0,
+    maxHoldProgress: 0
+  });
+
   const lastFeedbackRef = useRef('');
   const lastSpeakTimeRef = useRef(0);
-  const repInProgressRef = useRef(false);
   const frameCountRef = useRef(0);
-  const perfectHoldCountRef = useRef(0);
   const noPoseCountRef = useRef(0);
 
   const speak = useCallback((text, priority = 'normal') => {
     if (!voiceEnabled || !('speechSynthesis' in window)) return;
-    
+
     const now = Date.now();
     const timeSinceLastSpeak = now - lastSpeakTimeRef.current;
-    
-    // More responsive timing
+
     const delays = { high: 0, normal: 800, low: 1500 };
     const delay = delays[priority] || 800;
-    
+
     if (text !== lastFeedbackRef.current || timeSinceLastSpeak > delay) {
       speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.15; // Slightly faster, more natural
-      utterance.pitch = 1.05; // More enthusiastic
+      utterance.rate = 1.15;
+      utterance.pitch = 1.05;
       utterance.volume = 1.0;
-      
-      // Try to use a more natural voice if available
+
       const voices = speechSynthesis.getVoices();
       const preferredVoice = voices.find(v => v.name.includes('Samantha') || v.name.includes('Karen')) || voices[0];
       if (preferredVoice) utterance.voice = preferredVoice;
-      
+
       speechSynthesis.speak(utterance);
       lastSpeakTimeRef.current = now;
       lastFeedbackRef.current = text;
@@ -348,8 +385,11 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
   const handlePoseDetected = useCallback((angles) => {
     frameCountRef.current++;
     noPoseCountRef.current = 0;
-    setPoseDetected(true);
-    
+    setPoseDetected(prev => {
+      if (!prev) return true;
+      return prev;
+    });
+
     let jointAngle = 0;
     switch (exercise.jointType) {
       case 'knee':
@@ -362,182 +402,138 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
         jointAngle = Math.min(angles.leftHip, angles.rightHip);
         break;
       default:
-        jointAngle = angles.leftKnee;
     }
-    
+
     setCurrentAngle(Math.round(jointAngle));
-    
-    const [targetMin, targetMax] = exercise.targetAngles[exercise.jointType];
+
+    const targetMax = exercise.targetAngles[exercise.jointType][1];
     const readyAngle = exercise.readyAngle;
-    
-    // Calculate progress (0-100%)
-    if (jointAngle < readyAngle) {
-      const progressValue = Math.min(100, Math.max(0, 
-        ((readyAngle - jointAngle) / (readyAngle - targetMin)) * 100
-      ));
-      setProgress(Math.round(progressValue));
-    } else {
-      setProgress(0);
-    }
-    
-    let newPhase = phase;
-    let mainFeedback = '';
-    let secondFeedback = '';
-    
-    // Phase detection with more granular feedback
-    if (jointAngle >= readyAngle) {
-      newPhase = 'ready';
+    // Removed unused vars: targetMin, REQUIRED_HOLD_TIME, progressVal
+
+    let currentPhase = repStateRef.current.phase;
+    let mainFeedback = feedback; // Default to current feedback
+    let secondFeedback = secondaryFeedback;
+    let quality = formQuality;
+    // Removed progressVal = 0;
+
+    // --- State Machine Transitions ---
+
+    // 1. READY PHASE
+    if (currentPhase === 'ready') {
+      quality = 'neutral';
       mainFeedback = exercise.feedback.ready;
-      
-      if (lastPhaseRef.current === 'perfect' && repInProgressRef.current) {
-        setReps(r => r + 1);
-        setAccuracy(acc => [...acc, 100]);
-        speak('Excellent rep! Keep it up', 'high');
-        repInProgressRef.current = false;
-        perfectHoldCountRef.current = 0;
-      }
-      
-      if (lastPhaseRef.current !== 'ready' && frameCountRef.current % 60 === 0) {
-        speak('Ready for next rep', 'normal');
-      }
-      
-    } else if (jointAngle < readyAngle && jointAngle > targetMax + 20) {
-      newPhase = 'descending';
-      mainFeedback = exercise.feedback.starting;
-      repInProgressRef.current = true;
-      
-      if (jointAngle > targetMax + 40) {
-        secondFeedback = 'Keep going down';
-        if (frameCountRef.current % 35 === 0) {
-          speak('Good start, keep going', 'low');
-        }
-      } else {
-        secondFeedback = exercise.feedback.almostThere;
-        if (frameCountRef.current % 30 === 0) {
-          speak('Almost there, little more', 'normal');
-        }
-      }
-      
-    } else if (jointAngle > targetMax && jointAngle <= targetMax + 20) {
-      newPhase = 'almost';
-      mainFeedback = exercise.feedback.almostThere;
-      
-      if (exercise.jointType === 'knee') {
-        secondFeedback = 'A bit deeper';
-        if (frameCountRef.current % 25 === 0) {
-          speak('Go a bit deeper', 'normal');
-        }
-      } else if (exercise.jointType === 'shoulder') {
-        secondFeedback = 'Raise higher';
-        if (frameCountRef.current % 25 === 0) {
-          speak('Raise your arms higher', 'normal');
-        }
-      } else {
-        secondFeedback = 'Almost perfect';
-      }
-      
-    } else if (jointAngle >= targetMin && jointAngle <= targetMax) {
-      newPhase = 'perfect';
-      mainFeedback = exercise.feedback.perfect;
-      perfectHoldCountRef.current++;
-      
-      if (perfectHoldCountRef.current === 15) {
-        speak('Perfect form! Hold this', 'high');
-        secondFeedback = 'Hold for 2 seconds';
-      } else if (perfectHoldCountRef.current === 45) {
-        speak('Great! Now come back up', 'high');
-      } else if (perfectHoldCountRef.current > 15 && perfectHoldCountRef.current < 45) {
-        secondFeedback = 'Holding strong!';
-      }
-      
-    } else if (jointAngle < targetMin) {
-      newPhase = 'too_low';
-      mainFeedback = exercise.feedback.tooLow;
-      secondFeedback = 'Come up slightly';
-      
-      if (frameCountRef.current % 25 === 0) {
-        speak('Too low, come up a bit', 'normal');
+      setProgress(0);
+
+      // Transition to DESCENDING if they start moving significantly
+      if (jointAngle < readyAngle - 15) {
+        repStateRef.current.phase = 'descending';
+        speak(exercise.feedback.starting, 'normal');
       }
     }
-    
-    // Enhanced form corrections with more specific feedback
+
+    // 2. DESCENDING PHASE
+    else if (currentPhase === 'descending') {
+      quality = 'neutral';
+      mainFeedback = "Go lower...";
+      setProgress(0);
+
+      // --- IMMEDIATE REP COUNT ON TARGET REACH ---
+      if (jointAngle <= targetMax) {
+        setReps(r => r + 1);
+        repStateRef.current.phase = 'ascending';
+        speak(`Rep ${reps + 1}`, 'high');
+        quality = 'perfect'; // Show Green flash
+      }
+      // If they aborted and went back up
+      else if (jointAngle > readyAngle - 5) {
+        repStateRef.current.phase = 'ready'; // Reset
+      }
+    }
+
+    // 3. HOLDING PHASE - DEPRECATED/SKIPPED in this mode
+    else if (currentPhase === 'holding') {
+      // Should not be reached in direct mode, but fallback just in case
+      repStateRef.current.phase = 'ascending';
+    }
+
+    else if (currentPhase === 'ascending') {
+      quality = 'neutral';
+      mainFeedback = "Return to start";
+
+      // SUCCESS CONDITION: Reached top
+      if (jointAngle >= readyAngle - 10) {
+        repStateRef.current.phase = 'ready';
+        speak("And again", 'low');
+      }
+    }
+
+    // --- Secondary Checks (Form Corrections) ---
     if (exercise.jointType === 'knee') {
       if (angles.torsoAngle < 150) {
-        secondFeedback = 'Straighten your back';
-        if (frameCountRef.current % 40 === 0) {
-          speak('Keep your back straight', 'high');
-        }
-      }
-      
-      // Check knee alignment
-      const kneeDiff = Math.abs(angles.leftKnee - angles.rightKnee);
-      if (kneeDiff > 15 && newPhase !== 'ready') {
-        secondFeedback = 'Balance both knees';
-        if (frameCountRef.current % 50 === 0) {
-          speak('Keep both knees even', 'normal');
-        }
-      }
-    } else if (exercise.jointType === 'shoulder') {
-      const avgElbow = (angles.leftElbow + angles.rightElbow) / 2;
-      if (avgElbow < 160 && newPhase !== 'ready') {
-        secondFeedback = 'Straighten arms';
-        if (frameCountRef.current % 40 === 0) {
-          speak('Keep your arms straight', 'high');
-        }
-      }
-      
-      // Check arm symmetry
-      const armDiff = Math.abs(angles.leftShoulder - angles.rightShoulder);
-      if (armDiff > 20 && newPhase !== 'ready') {
-        secondFeedback = 'Keep arms level';
-        if (frameCountRef.current % 50 === 0) {
-          speak('Raise both arms evenly', 'normal');
-        }
-      }
-    } else if (exercise.jointType === 'hip') {
-      // Balance check for single leg exercises
-      if (frameCountRef.current % 60 === 0 && newPhase === 'perfect') {
-        speak('Keep your balance', 'low');
+        secondFeedback = "Keep back straight";
+        if (frameCountRef.current % 45 === 0) speak("Back straight", 'normal');
+      } else {
+        secondFeedback = "";
       }
     }
-    
-    lastPhaseRef.current = newPhase;
-    setPhase(newPhase);
+
+    setPhase(repStateRef.current.phase);
     setFeedback(mainFeedback);
     setSecondaryFeedback(secondFeedback);
-    
-  }, [exercise, phase, speak]);
+    setFormQuality(quality);
 
-  const { isReady, error } = useMediaPipePose(videoRef, canvasRef, isTracking, handlePoseDetected);
+  }, [exercise, reps, feedback, secondaryFeedback, formQuality, speak]);
 
-  // Check for no pose detected
+  // Force re-render for UI updates in holding phase (since ref doesn't trigger it)
+  // We use a simple interval in the main useEffect or rely on new pose frames driving updates
+
+
+  const { error } = useMediaPipePose(videoRef, canvasRef, isTracking, handlePoseDetected, formQuality);
+
   useEffect(() => {
     if (!isTracking) return;
-    
+
     const interval = setInterval(() => {
       noPoseCountRef.current++;
-      if (noPoseCountRef.current > 10) { // 10 frames without detection
-        setPoseDetected(false);
+      if (noPoseCountRef.current > 50) {
+        // Clear canvas to remove ghost skeleton
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        setPoseDetected(prev => {
+          if (prev) return false;
+          return prev;
+        });
       }
     }, 100);
-    
-    return () => clearInterval(interval);
+
+    const timer = setInterval(() => {
+      setDuration(d => d + 1);
+    }, 1000);
+
+    return () => {
+      clearInterval(interval);
+      clearInterval(timer);
+    };
   }, [isTracking]);
 
   const startTracking = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { 
-          width: 640, 
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: 640,
           height: 480,
           facingMode: 'user'
-        } 
+        }
       });
-      
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
-      
+
       setIsTracking(true);
       speak('Starting exercise. Position yourself so I can see your full body. Stand 6 to 8 feet from the camera', 'high');
       setFeedback('Initializing camera...');
@@ -552,44 +548,47 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
     if (videoRef.current && videoRef.current.srcObject) {
       videoRef.current.srcObject.getTracks().forEach(track => track.stop());
     }
-    
+
     speechSynthesis.cancel();
     setIsTracking(false);
-    
-    const avgAccuracy = accuracy.length > 0 
+
+    const avgAccuracy = accuracy.length > 0
       ? (accuracy.reduce((a, b) => a + b, 0) / accuracy.length).toFixed(1)
       : 0;
-    
+
     speak(`Workout complete. You completed ${reps} repetitions. Great job!`, 'high');
-    
+
     setTimeout(() => {
-      onComplete({ 
-        reps, 
-        avgAccuracy, 
+      onComplete({
+        reps,
+        avgAccuracy,
         exercise: exercise.name,
-        date: new Date().toISOString()
+        date: new Date().toISOString(),
+        duration // Pass duration in seconds
       });
     }, 2000);
   };
 
   return (
     <div className="exercise-tracker">
+
+
       <div className="video-section">
         <div className="video-container">
-          <video 
-            ref={videoRef} 
-            autoPlay 
-            playsInline 
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
             muted
             className="video-feed"
           />
-          <canvas 
-            ref={canvasRef} 
-            width="640" 
+          <canvas
+            ref={canvasRef}
+            width="640"
             height="480"
             className="pose-canvas"
           />
-          
+
           {!isTracking && (
             <div className="video-placeholder">
               <Camera size={64} />
@@ -597,7 +596,7 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
               <small>Stand 6-8 feet from camera</small>
             </div>
           )}
-          
+
           {error && (
             <div className="error-overlay">
               <AlertCircle size={32} />
@@ -605,7 +604,7 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
               <small>Please refresh the page</small>
             </div>
           )}
-          
+
           {isTracking && !poseDetected && (
             <div className="warning-overlay">
               <AlertCircle size={32} />
@@ -613,24 +612,29 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
               <small>Step back and ensure your full body is visible</small>
             </div>
           )}
-          
+
           {isTracking && (
             <>
               <div className="skeleton-legend">
+                <div className="legend-title">Form Quality</div>
                 <div className="legend-item">
-                  <div className="legend-dot" style={{background: '#10B981'}}></div>
-                  <span>Head/Torso</span>
+                  <div className="legend-dot" style={{ background: '#00FF88', boxShadow: '0 0 12px #00FF88' }}></div>
+                  <span>Perfect</span>
                 </div>
                 <div className="legend-item">
-                  <div className="legend-dot" style={{background: '#3B82F6'}}></div>
-                  <span>Arms</span>
+                  <div className="legend-dot" style={{ background: '#FFD700', boxShadow: '0 0 12px #FFD700' }}></div>
+                  <span>Good</span>
                 </div>
                 <div className="legend-item">
-                  <div className="legend-dot" style={{background: '#F59E0B'}}></div>
-                  <span>Legs</span>
+                  <div className="legend-dot" style={{ background: '#FF3366', boxShadow: '0 0 12px #FF3366' }}></div>
+                  <span>Incorrect</span>
+                </div>
+                <div className="legend-item">
+                  <div className="legend-dot" style={{ background: '#FFFFFF', boxShadow: '0 0 12px #FFFFFF' }}></div>
+                  <span>Neutral</span>
                 </div>
               </div>
-              
+
               <div className="feedback-overlay">
                 <div className={`feedback-main phase-${phase}`}>
                   {feedback}
@@ -641,24 +645,26 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
                   </div>
                 )}
               </div>
-              
+
               <div className="angle-indicator">
                 <div className="angle-circle">
                   <span className="angle-value">{currentAngle}°</span>
                 </div>
               </div>
-              
+
               {progress > 0 && progress < 100 && (
                 <div className="progress-overlay">
                   <div className="progress-bar-container">
-                    <div 
-                      className="progress-bar-fill" 
+                    <div
+                      className="progress-bar-fill"
                       style={{ width: `${progress}%` }}
                     />
                   </div>
                   <div className="progress-text">{progress}%</div>
                 </div>
               )}
+
+
             </>
           )}
         </div>
@@ -669,17 +675,9 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
             <div className="stat-value-live">{reps}</div>
           </div>
           <div className="stat-box-live">
-            <div className="stat-label">Form</div>
-            <div className={`stat-value-live phase-${phase}`}>
-              {phase === 'perfect' ? '✓' : phase === 'almost' ? '~' : '•'}
-            </div>
-          </div>
-          <div className="stat-box-live">
-            <div className="stat-label">Accuracy</div>
+            <div className="stat-label">Time</div>
             <div className="stat-value-live">
-              {accuracy.length > 0 
-                ? Math.round(accuracy.reduce((a, b) => a + b, 0) / accuracy.length)
-                : 0}%
+              {Math.floor(duration / 60)}:{(duration % 60).toString().padStart(2, '0')}
             </div>
           </div>
         </div>
@@ -688,7 +686,7 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
       <div className="exercise-info">
         <h2>{exercise.name}</h2>
         <p className="description">{exercise.description}</p>
-        
+
         <div className="instructions-box">
           <h4>📋 Instructions</h4>
           <ol>
@@ -701,7 +699,7 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
         <div className="target-box">
           <h4>🎯 Target Range</h4>
           <div className="target-value">
-            {exercise.targetAngles[exercise.jointType][0]}° - 
+            {exercise.targetAngles[exercise.jointType][0]}° -
             {exercise.targetAngles[exercise.jointType][1]}°
           </div>
         </div>
@@ -727,88 +725,104 @@ const ExerciseTracker = ({ exercise, onComplete, voiceEnabled }) => {
 // Dashboard Component
 const Dashboard = ({ sessions }) => {
   const totalReps = sessions.reduce((sum, s) => sum + s.reps, 0);
-  const avgAccuracy = sessions.length > 0 
-    ? Math.round(sessions.reduce((sum, s) => sum + parseFloat(s.avgAccuracy), 0) / sessions.length)
-    : 0;
-
-  const weeklyData = sessions.slice(-7).map((s, i) => ({
-    day: new Date(s.date).toLocaleDateString('en-US', { weekday: 'short' }),
-    reps: s.reps,
-    accuracy: parseFloat(s.avgAccuracy)
-  }));
 
   return (
-    <div className="dashboard">
-      <h2>📊 Your Progress</h2>
-      
-      <div className="stats-grid">
-        <div className="stat-card-dash">
-          <Activity size={32} />
+    <div className="dashboard" style={{ padding: '40px 60px', background: '#F5F7FA', minHeight: 'calc(100vh - 80px)' }}>
+      <h2 style={{ fontSize: '36px', fontWeight: '900', color: '#1a1a1a', marginBottom: '40px' }}>Your Progress</h2>
+
+      <div className="stats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '30px', marginBottom: '60px' }}>
+        {/* Total Sessions */}
+        <div className="stat-card-dash" style={{ background: 'white', padding: '30px', borderRadius: '20px', boxShadow: '0 10px 30px rgba(0,0,0,0.05)', display: 'flex', alignItems: 'center', gap: '20px' }}>
+          <div style={{ background: '#E6F0FF', padding: '16px', borderRadius: '16px', color: '#0066FF' }}>
+            <Calendar size={32} />
+          </div>
           <div>
-            <div className="stat-big">{sessions.length}</div>
-            <div className="stat-small">Sessions</div>
+            <div style={{ fontSize: '36px', fontWeight: '900', color: '#1a1a1a' }}>{sessions.length}</div>
+            <div style={{ fontSize: '12px', fontWeight: '700', color: '#888', letterSpacing: '1px' }}>TOTAL SESSIONS</div>
           </div>
         </div>
-        <div className="stat-card-dash">
-          <TrendingUp size={32} />
-          <div>
-            <div className="stat-big">{totalReps}</div>
-            <div className="stat-small">Total Reps</div>
+
+        {/* Total Reps */}
+        <div className="stat-card-dash" style={{ background: 'white', padding: '30px', borderRadius: '20px', boxShadow: '0 10px 30px rgba(0,0,0,0.05)', display: 'flex', alignItems: 'center', gap: '20px' }}>
+          <div style={{ background: '#FFF0E6', padding: '16px', borderRadius: '16px', color: '#FF4D00' }}>
+            <Dumbbell size={32} />
           </div>
-        </div>
-        <div className="stat-card-dash">
-          <CheckCircle size={32} />
           <div>
-            <div className="stat-big">{avgAccuracy}%</div>
-            <div className="stat-small">Avg Accuracy</div>
+            <div style={{ fontSize: '36px', fontWeight: '900', color: '#1a1a1a' }}>{totalReps}</div>
+            <div style={{ fontSize: '12px', fontWeight: '700', color: '#888', letterSpacing: '1px' }}>TOTAL REPS</div>
           </div>
         </div>
       </div>
 
-      {sessions.length > 0 ? (
-        <>
-          <div className="chart-section">
-            <h3>Weekly Progress</h3>
-            <ResponsiveContainer width="100%" height={300}>
-              <LineChart data={weeklyData}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="day" />
-                <YAxis yAxisId="left" />
-                <YAxis yAxisId="right" orientation="right" />
-                <Tooltip />
-                <Legend />
-                <Line yAxisId="left" type="monotone" dataKey="reps" stroke="#667eea" strokeWidth={3} />
-                <Line yAxisId="right" type="monotone" dataKey="accuracy" stroke="#10b981" strokeWidth={3} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+      <div className="session-history" style={{ marginTop: '40px' }}>
+        <h3 style={{ fontSize: '24px', fontWeight: 'bold', color: '#1a1a1a', marginBottom: '20px' }}>Recent Workouts</h3>
 
-          <div className="recent-list">
-            <h3>Recent Sessions</h3>
-            {sessions.slice(-5).reverse().map((session, i) => (
-              <div key={i} className="session-row">
-                <Activity size={20} />
-                <div className="session-info">
-                  <div className="session-name">{session.exercise}</div>
-                  <div className="session-date">
-                    {new Date(session.date).toLocaleString()}
+        {sessions.length > 0 ? (
+          <div className="history-list" style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+            {[...sessions].reverse().map((session, index) => {
+              const dateObj = new Date(session.date);
+              const dateStr = dateObj.toLocaleDateString();
+              const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              const durationMins = Math.floor(session.duration / 60);
+              const durationSecs = session.duration % 60;
+
+              return (
+                <div key={index} style={{
+                  background: 'white',
+                  padding: '20px',
+                  borderRadius: '16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.03)'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
+                    <div style={{
+                      width: '50px', height: '50px',
+                      background: session.exercise === 'Squat' ? '#FFF0E6' : '#E6F0FF',
+                      borderRadius: '12px',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      color: session.exercise === 'Squat' ? '#FF4D00' : '#0066FF'
+                    }}>
+                      {session.exercise === 'Squat' ? <Activity size={24} /> : <Activity size={24} />}
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '18px', fontWeight: 'bold', color: '#1a1a1a' }}>{session.exercise}</div>
+                      <div style={{ fontSize: '14px', color: '#888' }}>{dateStr} • {timeStr}</div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '40px', alignItems: 'center' }}>
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#888', letterSpacing: '1px' }}>DURATION</div>
+                      <div style={{ fontSize: '16px', fontWeight: 'bold', color: '#1a1a1a' }}>
+                        {durationMins}:{durationSecs.toString().padStart(2, '0')}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#888', letterSpacing: '1px' }}>REPS</div>
+                      <div style={{ fontSize: '24px', fontWeight: '900', color: '#FF4D00' }}>{session.reps}</div>
+                    </div>
                   </div>
                 </div>
-                <div className="session-badges">
-                  <span className="badge">{session.reps} reps</span>
-                  <span className="badge">{session.avgAccuracy}%</span>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
-        </>
-      ) : (
-        <div className="empty-state">
-          <Activity size={64} />
-          <h3>No sessions yet</h3>
-          <p>Start your first exercise to track progress!</p>
-        </div>
-      )}
+        ) : (
+          <div className="start-journey-banner" style={{
+            background: 'white',
+            borderRadius: '24px',
+            padding: '60px',
+            textAlign: 'center',
+            border: '2px dashed #eee',
+            boxShadow: '0 10px 40px rgba(0,0,0,0.03)'
+          }}>
+            <Activity size={48} color="#ccc" style={{ marginBottom: '20px' }} />
+            <h3 style={{ fontSize: '24px', fontWeight: 'bold', color: '#1a1a1a', marginBottom: '10px' }}>Start Your Journey</h3>
+            <p style={{ color: '#888' }}>Complete your first workout to verify your progress statistics.</p>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
@@ -819,8 +833,41 @@ export default function App() {
   const [selectedExercise, setSelectedExercise] = useState(null);
   const [sessions, setSessions] = useState([]);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [session, setSession] = useState(null);
 
-  // Load MediaPipe scripts
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setSession(session);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSession(session);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    const fetchSessions = async () => {
+      if (session?.user) {
+        const { data, error } = await supabase
+          .from('sessions')
+          .select('*')
+          .eq('user_id', session.user.id);
+
+        if (!error && data) {
+          // Sort by date manually if needed, or rely on order
+          setSessions(data);
+        }
+      }
+    };
+    fetchSessions();
+  }, [session]);
+
+
+
   useEffect(() => {
     const loadScript = (src) => {
       return new Promise((resolve, reject) => {
@@ -828,7 +875,7 @@ export default function App() {
           resolve();
           return;
         }
-        
+
         const script = document.createElement('script');
         script.src = src;
         script.crossOrigin = 'anonymous';
@@ -851,8 +898,30 @@ export default function App() {
     loadMediaPipe();
   }, []);
 
-  const handleExerciseComplete = (sessionData) => {
-    setSessions(prev => [...prev, { ...sessionData, id: Date.now() }]);
+  if (!session) return <Login />;
+
+  const handleExerciseComplete = async (sessionData) => {
+    const newSession = { ...sessionData, id: Date.now(), user_id: session.user.id };
+
+    // Optimistic update
+    setSessions(prev => [...prev, newSession]);
+
+    // Save to Supabase
+    const { error } = await supabase.from('sessions').insert([
+      {
+        user_id: session.user.id,
+        exercise: sessionData.exercise,
+        reps: sessionData.reps,
+        duration: sessionData.duration,
+        accuracy: sessionData.avgAccuracy,
+        created_at: sessionData.date
+      }
+    ]);
+
+    if (error) {
+      console.error('Error saving session:', error);
+    }
+
     setView('dashboard');
     setSelectedExercise(null);
   };
@@ -864,77 +933,151 @@ export default function App() {
 
   return (
     <div className="app">
-      <nav className="navbar">
-        <div className="nav-brand">
-          <Activity size={28} />
-          <span>RehabMotion Pro</span>
+      <nav className="navbar" style={{ padding: '20px 40px', background: 'transparent', boxShadow: 'none' }}>
+        <div className="nav-brand" style={{ fontSize: '24px', fontWeight: '900', letterSpacing: '1px', color: '#000000' }}>
+          REHAB MOTION TRACKER
         </div>
         <div className="nav-links">
-          <button 
-            className={view === 'home' ? 'active' : ''} 
+          <button
+            className={view === 'home' ? 'active' : ''}
             onClick={() => { setView('home'); setSelectedExercise(null); }}
+            style={{ color: '#ff4d00', fontWeight: 'bold' }}
           >
-            <Home size={20} /> Home
+            Home
           </button>
-          <button 
-            className={view === 'dashboard' ? 'active' : ''} 
+          <button
+            className={view === 'dashboard' ? 'active' : ''}
             onClick={() => { setView('dashboard'); setSelectedExercise(null); }}
+            style={{ fontWeight: 'bold' }}
           >
-            <TrendingUp size={20} /> Progress
+            Dashboard
           </button>
-          <button 
+          <button
             onClick={() => setVoiceEnabled(!voiceEnabled)}
             className={voiceEnabled ? 'voice-active' : ''}
+            style={{ color: '#ff4d00' }}
           >
-            {voiceEnabled ? <Volume2 size={20} /> : <VolumeX size={20} />}
+            {voiceEnabled ? <Volume2 size={24} /> : <VolumeX size={24} />}
+          </button>
+          <button
+            onClick={() => supabase.auth.signOut()}
+            style={{ fontWeight: 'bold', color: '#666', fontSize: '14px' }}
+          >
+            Sign Out
           </button>
         </div>
       </nav>
 
       <main className="main-content">
         {view === 'home' && (
-          <div className="home">
-            <div className="hero">
-              <h1>Virtual Physical Therapy 🏥</h1>
-              <p>Real-time coaching with voice guidance</p>
-            </div>
+          <div className="home-container">
+            {/* Hero Section */}
+            <div className="home-landing" style={{ display: 'flex', alignItems: 'center', height: 'calc(100vh - 80px)', padding: '0 60px', background: '#F5F7FA' }}>
+              <div className="hero-content" style={{ flex: 1, paddingRight: '40px' }}>
+                <h1 style={{ fontSize: '72px', lineHeight: '1.1', fontWeight: '900', color: '#1a1a1a', marginBottom: '20px' }}>
+                  TRANSFORM A <br />
+                  <span style={{ color: '#ff4d00' }}>BODY</span> <br />
+                  THAT YOU LOVE
+                </h1>
 
-            <div className="exercise-grid">
-              {Object.keys(exercises).map(key => (
-                <div key={key} className="exercise-card" onClick={() => startExercise(key)}>
-                  <div className="exercise-icon">
-                    <Activity size={40} />
+                <p style={{ fontSize: '18px', color: '#666', marginBottom: '40px', maxWidth: '450px', lineHeight: '1.6' }}>
+                  Advanced AI motion tracking to perfect your form. Get real-time
+                  feedback on your squats and exercises without any equipment.
+                </p>
+
+                {/* Stats Row */}
+                <div className="landing-stats" style={{ display: 'flex', gap: '60px', marginBottom: '50px' }}>
+                  <div>
+                    <div style={{ fontSize: '32px', fontWeight: 'bold', color: '#1a1a1a' }}>{sessions.length}</div>
+                    <div style={{ fontSize: '12px', color: '#888', letterSpacing: '1px', fontWeight: '600' }}>SESSIONS</div>
                   </div>
-                  <h3>{exercises[key].name}</h3>
-                  <p>{exercises[key].description}</p>
-                  <button className="btn-card">Start →</button>
+                  <div>
+                    <div style={{ fontSize: '32px', fontWeight: 'bold', color: '#1a1a1a' }}>{sessions.reduce((s, se) => s + se.reps, 0)}</div>
+                    <div style={{ fontSize: '12px', color: '#888', letterSpacing: '1px', fontWeight: '600' }}>TOTAL REPS</div>
+                  </div>
                 </div>
-              ))}
-            </div>
 
-            {sessions.length > 0 && (
-              <div className="quick-stats">
-                <h3>Quick Stats</h3>
-                <div className="stats-row-home">
-                  <div className="stat-home">
-                    <strong>{sessions.length}</strong>
-                    <span>Sessions</span>
-                  </div>
-                  <div className="stat-home">
-                    <strong>{sessions.reduce((s, se) => s + se.reps, 0)}</strong>
-                    <span>Total Reps</span>
-                  </div>
-                  <div className="stat-home">
-                    <strong>
-                      {sessions.length > 0 
-                        ? Math.round(sessions.reduce((s, se) => s + parseFloat(se.avgAccuracy), 0) / sessions.length)
-                        : 0}%
-                    </strong>
-                    <span>Accuracy</span>
-                  </div>
+                <div className="cta-container">
+                  <button
+                    onClick={() => document.getElementById('exercises').scrollIntoView({ behavior: 'smooth' })}
+                    style={{
+                      padding: '16px 32px',
+                      background: '#FF4D00',
+                      color: 'white',
+                      border: 'none',
+                      borderRadius: '8px',
+                      fontWeight: 'bold',
+                      fontSize: '16px',
+                      cursor: 'pointer',
+                      boxShadow: '0 10px 20px rgba(255, 77, 0, 0.3)'
+                    }}
+                  >
+                    Start Training Now ↓
+                  </button>
                 </div>
               </div>
-            )}
+
+              {/* Right Image */}
+              <div className="hero-image" style={{ flex: 1, height: '80%', position: 'relative' }}>
+                <img
+                  src="/landing_page_hero_squat.png"
+                  alt="Fitness Training"
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    borderRadius: '24px',
+                    boxShadow: '0 20px 40px rgba(0,0,0,0.1)'
+                  }}
+                  onError={(e) => { e.target.style.display = 'none'; }}
+                />
+                <div style={{
+                  position: 'absolute', top: 0, left: 0, width: '100%', height: '100%',
+                  background: 'linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%)',
+                  zIndex: -1, borderRadius: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center'
+                }}>
+                  <Activity size={100} color="#ddd" />
+                </div>
+              </div>
+            </div>
+
+            {/* Select Exercise Section */}
+            <div id="exercises" style={{ padding: '80px 60px', background: 'white' }}>
+              <div style={{ textAlign: 'center', marginBottom: '50px' }}>
+                <h2 style={{ fontSize: '42px', fontWeight: '900', color: '#1a1a1a', marginBottom: '10px' }}>SELECT YOUR EXERCISE</h2>
+                <p style={{ color: '#888', fontSize: '18px' }}>Choose an exercise to start tracking your form</p>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '40px', maxWidth: '1200px', margin: '0 auto' }}>
+                {Object.keys(exercises).map(key => (
+                  <div
+                    key={key}
+                    onClick={() => startExercise(key)}
+                    style={{
+                      background: '#F5F7FA',
+                      padding: '40px',
+                      borderRadius: '24px',
+                      cursor: 'pointer',
+                      transition: 'transform 0.2s',
+                      border: '1px solid #eee'
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.transform = 'translateY(-5px)'}
+                    onMouseLeave={(e) => e.currentTarget.style.transform = 'translateY(0)'}
+                  >
+                    <div style={{
+                      width: '60px', height: '60px', background: 'white', borderRadius: '50%',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      color: '#FF4D00', marginBottom: '20px', boxShadow: '0 4px 12px rgba(0,0,0,0.05)'
+                    }}>
+                      <Activity size={28} />
+                    </div>
+                    <h3 style={{ fontSize: '24px', fontWeight: 'bold', color: '#1a1a1a', marginBottom: '10px' }}>{exercises[key].name}</h3>
+                    <p style={{ color: '#666', marginBottom: '30px', lineHeight: '1.5' }}>{exercises[key].description}</p>
+                    <div style={{ color: '#1a1a1a', fontWeight: 'bold', fontSize: '14px', letterSpacing: '1px' }}>START TRAINING &gt;</div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
@@ -954,8 +1097,8 @@ export default function App() {
 
         .app {
           min-height: 100vh;
-          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-          font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          background: #F5F7FA;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         }
 
         .navbar {
@@ -1170,8 +1313,7 @@ export default function App() {
         .pose-canvas {
           pointer-events: none;
           z-index: 2;
-          mix-blend-mode: screen;
-          opacity: 0.95;
+          opacity: 1;
         }
 
         .video-placeholder {
@@ -1199,14 +1341,25 @@ export default function App() {
           position: absolute;
           top: 1rem;
           right: 1rem;
-          background: rgba(0, 0, 0, 0.75);
+          background: rgba(0, 0, 0, 0.85);
           backdrop-filter: blur(10px);
           padding: 0.75rem;
-          border-radius: 8px;
+          border-radius: 12px;
           z-index: 3;
           display: flex;
           flex-direction: column;
           gap: 0.5rem;
+          border: 2px solid rgba(255, 255, 255, 0.3);
+        }
+
+        .legend-title {
+          color: white;
+          font-size: 0.875rem;
+          font-weight: 700;
+          margin-bottom: 0.25rem;
+          text-align: center;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
         }
 
         .legend-item {
@@ -1215,11 +1368,12 @@ export default function App() {
           gap: 0.5rem;
           color: white;
           font-size: 0.75rem;
+          font-weight: 600;
         }
 
         .legend-dot {
-          width: 12px;
-          height: 12px;
+          width: 14px;
+          height: 14px;
           border-radius: 50%;
           border: 2px solid white;
         }
@@ -1280,12 +1434,12 @@ export default function App() {
           animation: slideIn 0.3s ease;
         }
 
-        .feedback-main.phase-perfect {
+        .feedback-main.phase-perfect, .feedback-main.phase-holding {
           border-left-color: #10b981;
           background: rgba(16, 185, 129, 0.25);
         }
 
-        .feedback-main.phase-almost {
+        .feedback-main.phase-almost, .feedback-main.phase-descending, .feedback-main.phase-ascending {
           border-left-color: #f59e0b;
           background: rgba(245, 158, 11, 0.25);
         }
@@ -1671,6 +1825,6 @@ export default function App() {
           }
         }
       `}</style>
-    </div>
+    </div >
   );
 }

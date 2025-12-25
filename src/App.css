@@ -32,7 +32,324 @@
   from {
     transform: rotate(0deg);
   }
+
   to {
     transform: rotate(360deg);
   }
 }
+
+/* Fix for Video Overlay */
+.video-container {
+  position: relative;
+  width: 640px;
+  height: 480px;
+  margin: 0 auto;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+  transform: scaleX(-1);
+  /* Mirror both video and canvas */
+}
+
+.video-feed {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 1;
+}
+
+.pose-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* Angle Indicator */
+.angle-indicator {
+  position: absolute;
+  bottom: 20px;
+  right: 20px;
+  z-index: 20;
+  transform: scaleX(-1);
+  /* Un-mirror text if needed, but since everything is mirrored, the text will be backwards unless we un-mirror it */
+}
+
+.angle-circle {
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  border: 4px solid #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.angle-value {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: white;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Feedback Overlay */
+.feedback-overlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scaleX(-1);
+  /* Center and un-mirror text */
+  text-align: center;
+  z-index: 100;
+  width: 80%;
+  pointer-events: none;
+}
+
+.feedback-main {
+  font-size: 2.5rem;
+  font-weight: 900;
+  color: white;
+  text-shadow: 0 4px 8px rgba(0, 0, 0, 0.5);
+  padding: 1rem 2rem;
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(4px);
+  border-radius: 16px;
+  display: inline-block;
+  margin-bottom: 0.5rem;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.feedback-main.phase-descending {
+  color: #ffffff;
+}
+
+.feedback-main.phase-holding {
+  color: #00ff88;
+  transform: translate(-50%, -50%) scaleX(-1) scale(1.1);
+}
+
+.feedback-main.phase-ascending {
+  color: #ffd700;
+}
+
+.feedback-main.phase-too_low {
+  color: #ff3366;
+}
+
+.feedback-secondary {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: #ff3366;
+  background: rgba(255, 255, 255, 0.9);
+  padding: 0.5rem 1rem;
+  border-radius: 8px;
+  display: inline-block;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+  animation: bounce 1s infinite;
+}
+
+@keyframes bounce {
+
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+/* Progress Overlay */
+.progress-overlay {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  /* actually right since mirrored? No, left is right in mirror */
+  width: 200px;
+  z-index: 20;
+  transform: scaleX(-1);
+  /* Unmirror */
+}
+
+.progress-bar-container {
+  height: 12px;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: #00ff88;
+  transition: width 0.1s linear;
+  box-shadow: 0 0 10px #00ff88;
+}
+
+.progress-text {
+  text-align: right;
+  font-weight: 700;
+  color: white;
+  font-size: 0.9rem;
+}
+
+/* Rep Counter Overlay */
+.rep-counter-overlay {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%) scaleX(-1);
+  /* Unmirror for text */
+  background: rgba(0, 0, 0, 0.6);
+  padding: 10px 24px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(8px);
+  z-index: 50;
+}
+
+.rep-label {
+  font-size: 0.8rem;
+  color: #aaa;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+.rep-count {
+  font-size: 3rem;
+  line-height: 1;
+  font-weight: 900;
+  color: white;
+  text-shadow: 0 0 20px rgba(255, 255, 255, 0.5);
+}
+/* --- New Side-by-Side Layout --- */
+
+.tracker-layout {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 40px;
+  padding: 20px;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+
+.tracker-left {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.exercise-info {
+  flex: 1;
+  max-width: 400px;
+  background: rgba(20, 22, 28, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 20px;
+  padding: 24px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+  backdrop-filter: blur(12px);
+  text-align: left;
+}
+
+.exercise-info h2 {
+  margin-top: 0;
+  font-size: 2rem;
+  color: #fff;
+  margin-bottom: 0.5rem;
+}
+
+.description {
+  color: #ccc;
+  margin-bottom: 1.5rem;
+  font-size: 1rem;
+}
+
+.instructions-box {
+  background: rgba(255,255,255,0.05);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+
+.instructions-box h4 {
+  margin-top: 0;
+  color: #00ff88;
+  margin-bottom: 12px;
+}
+
+.instructions-box ol {
+  padding-left: 20px;
+  margin-bottom: 0;
+}
+
+.instructions-box li {
+  margin-bottom: 8px;
+  color: #eee;
+  line-height: 1.4;
+}
+
+.btn-start, .btn-stop {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: none;
+  font-size: 1.1rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-start {
+  background: #00ff88;
+  color: #000;
+  box-shadow: 0 0 20px rgba(0, 255, 136, 0.3);
+}
+
+.btn-start:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0 30px rgba(0, 255, 136, 0.5);
+}
+
+.btn-stop {
+  background: #ff3366;
+  color: white;
+}
+
+.stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 1rem;
+}
+
+/* Responsive */
+@media (max-width: 1100px) {
+  .tracker-layout {
+    flex-direction: column;
+    align-items: center;
+  }
+  
+  .exercise-info {
+    max-width: 640px;
+    width: 100%;
+  }
+}
+

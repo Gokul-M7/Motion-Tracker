@@ -1,162 +1,115 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { Pose } from '@mediapipe/pose';
-import { Camera } from '@mediapipe/camera_utils';
 
-export const usePoseDetection = (videoRef, canvasRef, onResults) => {
+/**
+ * Robust MediaPipe Pose Hook
+ * - Uses local assets
+ * - Handles crash recovery (timeout/watchdog)
+ * - Returns normalized landmarks + skeleton status
+ */
+export const usePoseDetection = (videoRef, isActive) => {
   const [isReady, setIsReady] = useState(false);
+  const [error, setError] = useState(null);
+
   const poseRef = useRef(null);
-  const cameraRef = useRef(null);
+  const animationFrameRef = useRef(null);
+  const processingRef = useRef(false);
+  const lastFrameTimeRef = useRef(0);
+  const lastResultTimeRef = useRef(0);
+
+  // Results holder (ref to avoid re-renders on every frame)
+  const resultsRef = useRef(null);
+  // Callback subscribers
+  const callbackRef = useRef(null);
 
   useEffect(() => {
-    if (!videoRef.current || !canvasRef.current) return;
+    if (!isActive || !videoRef.current) return;
 
-    // Initialize MediaPipe Pose
-    const pose = new Pose({
-      locateFile: (file) => {
-        return `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`;
-      }
-    });
+    let isMounted = true;
+    let pose = null;
 
-    pose.setOptions({
-      modelComplexity: 1,
-      smoothLandmarks: true,
-      enableSegmentation: false,
-      smoothSegmentation: false,
-      minDetectionConfidence: 0.5,
-      minTrackingConfidence: 0.5
-    });
+    const initialize = async () => {
+      try {
+        console.log('Initializing MediaPipe Pose...');
+        pose = new Pose({
+          locateFile: (file) => {
+            // Load from public/mediapipe locally
+            return process.env.PUBLIC_URL + `/mediapipe/${file}`;
+          }
+        });
 
-    pose.onResults((results) => {
-      if (results.poseLandmarks) {
-        drawPose(canvasRef.current, results);
-        onResults(results);
-      }
-    });
+        pose.setOptions({
+          modelComplexity: 1,
+          smoothLandmarks: true,
+          enableSegmentation: false,
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5
+        });
 
-    poseRef.current = pose;
+        pose.onResults((results) => {
+          if (!isMounted) return;
+          processingRef.current = false;
+          lastResultTimeRef.current = Date.now();
+          resultsRef.current = results;
 
-    // Initialize Camera
-    const camera = new Camera(videoRef.current, {
-      onFrame: async () => {
-        if (poseRef.current) {
-          await poseRef.current.send({ image: videoRef.current });
-        }
-      },
-      width: 1280,
-      height: 720
-    });
+          if (callbackRef.current) {
+            callbackRef.current(results);
+          }
+        });
 
-    camera.start().then(() => setIsReady(true));
-    cameraRef.current = camera;
+        poseRef.current = pose;
+        setIsReady(true);
+        startLoop();
 
-    return () => {
-      if (cameraRef.current) {
-        cameraRef.current.stop();
+      } catch (err) {
+        console.error('Pose Initialization Error:', err);
+        setError('Failed to initialize AI Engine');
       }
     };
-  }, [videoRef, canvasRef, onResults]);
 
-  return { isReady };
-};
+    const startLoop = () => {
+      if (!isMounted) return;
 
-// Draw skeleton on canvas
-const drawPose = (canvas, results) => {
-  const ctx = canvas.getContext('2d');
-  ctx.save();
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const now = Date.now();
+      const timeSinceLastFrame = now - lastFrameTimeRef.current;
 
-  // Draw landmarks
-  if (results.poseLandmarks) {
-    drawConnectors(ctx, results.poseLandmarks, POSE_CONNECTIONS, { color: '#00FF00', lineWidth: 4 });
-    drawLandmarks(ctx, results.poseLandmarks, { color: '#FF0000', fillColor: '#FF0000', radius: 6 });
-  }
+      // Watchdog: Clear results if stuck for > 5 seconds
+      if (now - lastResultTimeRef.current > 5000 && resultsRef.current) {
+        resultsRef.current = null; // Clear stale pose
+        if (callbackRef.current) callbackRef.current({ poseLandmarks: null }); // Notify listeners
+      }
 
-  ctx.restore();
-};
+      // 30 FPS throttle
+      if (timeSinceLastFrame >= 33) {
+        if (videoRef.current &&
+          videoRef.current.readyState === 4 &&
+          !processingRef.current &&
+          poseRef.current) {
 
-// MediaPipe pose connections
-const POSE_CONNECTIONS = [
-  [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8],
-  [9, 10], [11, 12], [11, 13], [13, 15], [15, 17], [17, 19], [19, 15],
-  [15, 21], [12, 14], [14, 16], [16, 18], [18, 20], [20, 16], [16, 22],
-  [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [27, 29], [29, 31],
-  [27, 31], [24, 26], [26, 28], [28, 30], [30, 32], [28, 32]
-];
+          processingRef.current = true;
+          lastFrameTimeRef.current = now;
+          poseRef.current.send({ image: videoRef.current }).catch(err => {
+            console.warn('Frame processing dropped:', err);
+            processingRef.current = false;
+          });
+        }
+      }
 
-// Helper functions
-const drawConnectors = (ctx, landmarks, connections, style) => {
-  ctx.strokeStyle = style.color;
-  ctx.lineWidth = style.lineWidth;
-  
-  connections.forEach(([i, j]) => {
-    const start = landmarks[i];
-    const end = landmarks[j];
-    if (start && end) {
-      ctx.beginPath();
-      ctx.moveTo(start.x * ctx.canvas.width, start.y * ctx.canvas.height);
-      ctx.lineTo(end.x * ctx.canvas.width, end.y * ctx.canvas.height);
-      ctx.stroke();
-    }
-  });
-};
+      animationFrameRef.current = requestAnimationFrame(startLoop);
+    };
 
-const drawLandmarks = (ctx, landmarks, style) => {
-  landmarks.forEach((landmark) => {
-    ctx.fillStyle = style.fillColor;
-    ctx.beginPath();
-    ctx.arc(
-      landmark.x * ctx.canvas.width,
-      landmark.y * ctx.canvas.height,
-      style.radius,
-      0,
-      2 * Math.PI
-    );
-    ctx.fill();
-  });
-};
+    initialize();
 
-// Calculate angle between three points
-export const calculateAngle = (a, b, c) => {
-  const radians = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
-  let angle = Math.abs(radians * 180.0 / Math.PI);
-  if (angle > 180.0) angle = 360 - angle;
-  return angle;
-};
+    return () => {
+      isMounted = false;
+      if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+      if (pose) pose.close();
+    };
+  }, [isActive, videoRef]);
 
-// Extract angles from pose landmarks
-export const extractAngles = (landmarks) => {
-  if (!landmarks || landmarks.length < 33) return null;
-
-  return {
-    leftKnee: calculateAngle(
-      landmarks[23], // left hip
-      landmarks[25], // left knee
-      landmarks[27]  // left ankle
-    ),
-    rightKnee: calculateAngle(
-      landmarks[24], // right hip
-      landmarks[26], // right knee
-      landmarks[28]  // right ankle
-    ),
-    leftShoulder: calculateAngle(
-      landmarks[11], // left shoulder
-      landmarks[13], // left elbow
-      landmarks[15]  // left wrist
-    ),
-    rightShoulder: calculateAngle(
-      landmarks[12], // right shoulder
-      landmarks[14], // right elbow
-      landmarks[16]  // right wrist
-    ),
-    leftHip: calculateAngle(
-      landmarks[11], // left shoulder
-      landmarks[23], // left hip
-      landmarks[25]  // left knee
-    ),
-    rightHip: calculateAngle(
-      landmarks[12], // right shoulder
-      landmarks[24], // right hip
-      landmarks[26]  // right knee
-    )
+  const setOnResults = (cb) => {
+    callbackRef.current = cb;
   };
+
+  return { isReady, error, setOnResults };
 };
